@@ -1,0 +1,15 @@
+{
+  "manifest_version": 2,
+  "name": "Zen Claude",
+  "version": "0.1.0",
+  "description": "Lets Claude drive tabs it opens, with a visible cursor and a Take over button. It cannot see or touch your own tabs.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "zen-claude@local",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": { "required": ["none"] }
+    }
+  },
+  "permissions": ["nativeMessaging", "tabs", "tabGroups", "webNavigation", "<all_urls>"],
+  "background": { "scripts": ["background.js"] }
+}

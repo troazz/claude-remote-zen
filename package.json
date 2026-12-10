@@ -1,0 +1,18 @@
+{
+  "name": "claude-remote-zen",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Let Claude Code drive agent tabs in the Zen browser, with a visible cursor and Take over (MCP server, native messaging host and Zen extension)",
+  "scripts": {
+    "build:xpi": "cd extension && rm -f ../zen-claude.xpi && zip -qr ../zen-claude.xpi ."
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/troazz/claude-remote-zen.git"
+  }
+}
