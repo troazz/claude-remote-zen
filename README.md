@@ -14,6 +14,7 @@ Claude Code ⇄ MCP server ⇄ Unix socket ⇄ native messaging host ⇄ Zen ext
 - **Marked tabs.** Agent tabs go into an orange **Claude** tab group, and the page gets an orange frame and a status bar.
 - **Visible cursor.** Before each click or fill, Claude's cursor moves to the element and shows a click ripple.
 - **Overlay and Take over.** While Claude has control, your mouse, wheel and keyboard are blocked in that tab. **Take over** gives you the page and pauses Claude: its commands return `user_has_control`. **Hand back to Claude** gives it control again.
+- **Review hand-over.** When a draft is ready, or before saving, submitting or deleting, Claude can hand the tab to you with a message, such as "Draft KVT-07 is ready, save or discard?". The tab comes to the front, the bar shows the message, and Claude waits. Type a reply in the bar's **Message for Claude** box and click **Hand back to Claude**. Claude receives your reply as its next instruction and continues from whatever state you left the page in.
 - **Your logins.** Agent tabs use your normal session, not a container, so signed-in sites work.
 - **Clean screenshots.** The cursor and overlay are hidden while capturing. You can capture the viewport or the full page, even when the tab is in the background. Files go to `~/Pictures/zen-claude/` unless you give a path.
 - **No open ports.** The bridge is a Unix socket in `$XDG_RUNTIME_DIR` with mode `0600`, so other users can't connect to it. Nothing listens on TCP.
@@ -81,6 +82,8 @@ Claude opens an agent tab, reads it with `snapshot`, acts through element refs, 
 | `wait_for` | Wait for text or a CSS selector to appear or disappear |
 | `screenshot` | Capture the viewport or the full page as a PNG |
 | `run_js` | Run JavaScript in the agent tab, for checks a snapshot can't express |
+| `hand_over` | Give the tab to you for review or a decision, with a message shown in the bar |
+| `wait_for_handback` | Wait until you hand the tab back; returns your reply from the bar |
 | `list_tabs` | List Claude's agent tabs (never your own) |
 | `close_tab` | Close an agent tab |
 

@@ -5,7 +5,8 @@
 'use strict';
 
 const HOST = 'zen_claude_bridge';
-const agentTabs = new Map(); // tabId -> { control: 'agent' | 'user' }
+const agentTabs = new Map(); // tabId -> { control: 'agent' | 'user', note: string|null }
+const handbackWaiters = new Map(); // tabId -> Set of resolve(reason)
 const groupByWindow = new Map(); // windowId -> tab group id
 let lastTab = null;
 
@@ -45,7 +46,7 @@ function agentTab(id, { acting = true } = {}) {
 let openedSinceCommand = [];
 
 async function adopt(tab, { select = true } = {}) {
-  agentTabs.set(tab.id, { control: 'agent' });
+  agentTabs.set(tab.id, { control: 'agent', note: null });
   if (select) lastTab = tab.id;
   return markTab(tab);
 }
@@ -79,6 +80,7 @@ browser.tabs.onCreated.addListener(tab => {
 });
 browser.tabs.onRemoved.addListener(id => {
   agentTabs.delete(id);
+  resolveHandback(id, 'closed');
   if (lastTab === id) lastTab = null;
 });
 
@@ -88,14 +90,39 @@ browser.webNavigation.onCommitted.addListener(({ tabId, frameId }) => {
 });
 const inject = tabId => browser.tabs.executeScript(tabId, { file: '/agent.js', runAt: 'document_start', frameId: 0 });
 
+// The page UI holds a port open so it can remove itself when the extension goes away.
+// Without a listener Firefox closes the port at once and the overlay would vanish.
+browser.runtime.onConnect.addListener(port => {
+  if (port.name !== 'agent-ui' || !agentTabs.has(port.sender?.tab?.id)) port.disconnect();
+});
+
+// Control of a tab passes between Claude ('agent') and the user ('user'). The note is
+// Claude's message shown in the bar when it handed the tab over for review.
+function setControl(tabId, control, note = null, reply = null) {
+  const t = agentTabs.get(tabId);
+  if (!t) return;
+  t.control = control;
+  t.note = control === 'user' ? note : null;
+  if (control === 'agent') resolveHandback(tabId, 'handed_back', reply);
+  browser.tabs.sendMessage(tabId, { cmd: 'state', control, note: t.note }, { frameId: 0 }).catch(() => {});
+}
+
+function resolveHandback(tabId, reason, reply = null) {
+  const waiters = handbackWaiters.get(tabId);
+  if (!waiters) return;
+  handbackWaiters.delete(tabId);
+  for (const resolve of waiters) resolve({ reason, reply });
+}
+
 // Messages from the page UI (Take over / Hand back).
 browser.runtime.onMessage.addListener((msg, sender) => {
-  const t = sender.tab && agentTabs.get(sender.tab.id);
+  const id = sender.tab?.id;
+  const t = agentTabs.get(id);
   if (!t) return;
-  if (msg.type === 'getControl') return Promise.resolve({ control: t.control });
+  if (msg.type === 'getControl') return Promise.resolve({ control: t.control, note: t.note });
   if (msg.type === 'setControl' && (msg.control === 'agent' || msg.control === 'user')) {
-    t.control = msg.control;
-    return Promise.resolve({ control: t.control });
+    setControl(id, msg.control, null, typeof msg.reply === 'string' ? msg.reply.trim() || null : null);
+    return Promise.resolve({ control: t.control, note: t.note });
   }
 });
 
@@ -233,6 +260,35 @@ const tools = {
     const [r] = await browser.tabs.executeScript(id, { code: wrapped, frameId: 0 });
     if (r?.err) throw new Error(r.err);
     return r?.ok ? JSON.parse(r.ok) : null;
+  },
+
+  async hand_over({ tab, message }) {
+    const id = agentTab(tab);
+    setControl(id, 'user', message || 'Claude is waiting for you');
+    await browser.tabs.update(id, { active: true });
+    return { ...(await info(id)), note: 'The user now has control. Call wait_for_handback to continue after they hand it back.' };
+  },
+
+  async wait_for_handback({ tab, timeout_ms }) {
+    const id = agentTab(tab, { acting: false });
+    if (agentTabs.get(id).control === 'agent') return { handed_back: true, ...(await info(id)) };
+    const timeout = timeout_ms ?? 300000;
+    const start = Date.now();
+    const { reason, reply } = await new Promise(resolve => {
+      if (!handbackWaiters.has(id)) handbackWaiters.set(id, new Set());
+      const waiters = handbackWaiters.get(id);
+      const done = r => { clearTimeout(timer); waiters.delete(done); resolve(r); };
+      const timer = setTimeout(() => done({ reason: 'timeout' }), timeout);
+      waiters.add(done);
+    });
+    const waited_ms = Date.now() - start;
+    if (reason === 'closed') return { handed_back: false, closed: true, waited_ms, note: `The user closed tab ${id}.` };
+    if (reason === 'timeout') return { handed_back: false, waited_ms, note: 'Still with the user. Call wait_for_handback again to keep waiting.' };
+    return {
+      handed_back: true, waited_ms, ...(await info(id)),
+      user_message: reply,
+      note: reply ? 'The user replied in the tab; follow user_message. Take a snapshot first: they may have changed the page.' : 'Take a snapshot: the user may have changed the page.',
+    };
   },
 
   async list_tabs() {

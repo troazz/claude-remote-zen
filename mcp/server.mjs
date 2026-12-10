@@ -161,6 +161,24 @@ server.registerTool('run_js', {
   inputSchema: { tab, code: z.string() },
 }, call('run_js'));
 
+server.registerTool('hand_over', {
+  description: 'Give the agent tab to the user for review or a decision, e.g. when a draft is ready or before saving, submitting, paying or deleting. Brings the tab to the front and shows your message in its bar with a reply box; you are paused until they hand it back. Then call wait_for_handback.',
+  inputSchema: {
+    tab,
+    message: z.string().describe('Shown to the user, e.g. "Draft KVT-07 is ready. Review it, edit if needed, and tell me: save or discard?"'),
+  },
+}, call('hand_over'));
+
+server.registerTool('wait_for_handback', {
+  description: 'Wait until the user clicks "Hand back to Claude" in the agent tab. Returns user_message if they typed a reply in the tab: treat it as their instruction. Take a snapshot afterwards, since they may have changed the page. If it times out while the user still has control, call it again.',
+  inputSchema: {
+    tab,
+    timeout_ms: z.number().int().positive().max(3600000).optional().describe('Default 300000 (5 minutes)'),
+  },
+}, async args => {
+  try { return text(await send('wait_for_handback', args, (args.timeout_ms ?? 300000) + 10000)); } catch (e) { return fail(e); }
+});
+
 server.registerTool('list_tabs', {
   description: 'List Claude\'s open agent tabs (never the user\'s tabs) with URL, title and who has control.',
   inputSchema: {},

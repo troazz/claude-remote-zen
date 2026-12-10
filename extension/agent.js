@@ -20,10 +20,18 @@
     .bar { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
       display: flex; align-items: center; gap: 12px; padding: 7px 7px 7px 16px;
       border-radius: 999px; background: #1f1e1d; color: #faf9f5;
-      font: 500 13px/1.2 system-ui, sans-serif; white-space: nowrap;
+      font: 500 13px/1.3 system-ui, sans-serif; max-width: min(720px, 92vw);
       box-shadow: 0 6px 24px rgba(0, 0, 0, .35); pointer-events: auto; }
     .bar.nudge { animation: nudge .35s ease; }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: #d97757; animation: pulse 1.4s ease-in-out infinite; }
+    .label { flex: 0 1 auto; }
+    .reply { display: none; flex: 1 1 220px; min-width: 160px; padding: 7px 12px; border: 1px solid #4a4845;
+      border-radius: 999px; background: #2b2a28; color: #faf9f5; font: 400 13px/1.2 system-ui, sans-serif; outline: none; }
+    .reply::placeholder { color: #a8a49c; }
+    .reply:focus-visible { border-color: #d97757; }
+    :host([data-control="user"]) .reply { display: block; }
+    :host([data-control="user"]) .bar { border-radius: 18px; }
+    button { flex: none; }
+    .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #d97757; animation: pulse 1.4s ease-in-out infinite; }
     button { all: unset; cursor: pointer; padding: 7px 14px; border-radius: 999px;
       background: #faf9f5; color: #1f1e1d; font: 600 13px/1.2 system-ui, sans-serif; }
     button:hover { background: #fff; }
@@ -53,7 +61,7 @@
     <div class="shield"></div>
     <div class="frame"></div>
     <div class="cursor"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3l14 8.2-6.3 1.5L9.4 19z" fill="#d97757" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg><span>Claude</span></div>
-    <div class="bar" role="status" aria-live="polite"><span class="dot"></span><span class="label"></span><button type="button"></button></div>`;
+    <div class="bar" role="status" aria-live="polite"><span class="dot"></span><span class="label"></span><input class="reply" type="text" aria-label="Message for Claude" placeholder="Message for Claude (optional)"><button type="button"></button></div>`;
   try {
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(CSS);
@@ -64,22 +72,27 @@
     root.prepend(style);
   }
   const $ = s => root.querySelector(s);
-  const bar = $('.bar'), label = $('.label'), button = $('button'), cursorEl = $('.cursor');
+  const bar = $('.bar'), label = $('.label'), button = $('button'), reply = $('.reply'), cursorEl = $('.cursor');
 
   let control = 'agent';
-  function setControl(c) {
+  // note: Claude's message when it handed the tab over (e.g. "Draft ready, please review").
+  function setControl(c, note = null) {
+    if (control === 'released') return;
     control = c;
     host.dataset.control = c;
-    label.textContent = c === 'agent' ? 'Claude is working in this tab' : 'You have control';
+    label.textContent = c === 'agent' ? 'Claude is working in this tab' : note ? `Claude: ${note}` : 'You have control';
     button.textContent = c === 'agent' ? 'Take over' : 'Hand back to Claude';
   }
   setControl('agent');
   button.addEventListener('click', async () => {
     const next = control === 'agent' ? 'user' : 'agent';
-    const r = await browser.runtime.sendMessage({ type: 'setControl', control: next });
-    setControl(r?.control ?? next);
+    const msg = { type: 'setControl', control: next };
+    if (next === 'agent') { msg.reply = reply.value; reply.value = ''; }
+    const r = await browser.runtime.sendMessage(msg);
+    setControl(r?.control ?? next, r?.note);
   });
-  browser.runtime.sendMessage({ type: 'getControl' }).then(r => r && setControl(r.control), () => {});
+  reply.addEventListener('keydown', e => { if (e.key === 'Enter') button.click(); });
+  browser.runtime.sendMessage({ type: 'getControl' }).then(r => r && setControl(r.control, r.note), () => {});
 
   // Mount as soon as <html> exists and re-mount if the page removes us.
   function mount() {
@@ -478,6 +491,7 @@
   // ---------- command dispatch ----------
   const handlers = {
     ping: () => ({ ok: true }),
+    state: m => { setControl(m.control, m.note); if (m.control === 'user' && m.note) reply.focus(); return { ok: true }; },
     snapshot: m => snapshot(m.max),
     click: m => click(m.ref),
     fill: m => fill(m.ref, m.value, m.submit),
