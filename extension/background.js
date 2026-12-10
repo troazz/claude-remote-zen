@@ -43,8 +43,11 @@ function agentTab(id, { acting = true } = {}) {
   return tabId;
 }
 
-// Tabs opened from an agent tab (popups, target=_blank) since the last command.
+// Tabs opened from an agent tab (popups, target=_blank) and native dialogs the page
+// raised, since the last command; both are reported with the command's result.
 let openedSinceCommand = [];
+let dialogsSinceCommand = [];
+const uploadChunks = new Map(); // upload id -> [base64 chunk, ...]
 
 async function adopt(tab, { select = true } = {}) {
   agentTabs.set(tab.id, { control: 'agent', note: null, lastActive: Date.now() });
@@ -154,6 +157,7 @@ async function page(tabId, msg, { navigates = false } = {}) {
     if (navigates) return { note: 'The page navigated before replying.' };
     throw e;
   }
+  if (r?.dialogs) dialogsSinceCommand.push(...r.dialogs);
   if (r?.error) throw new Error(r.error);
   return r;
 }
@@ -274,6 +278,38 @@ const tools = {
     return r?.ok ? JSON.parse(r.ok) : null;
   },
 
+  async text({ tab, selector, max_chars }) {
+    const id = agentTab(tab);
+    return (await page(id, { cmd: 'text', selector, max: max_chars ?? 20000 })).text;
+  },
+
+  async choose({ tab, ref, option }) {
+    const id = agentTab(tab);
+    const r = await page(id, { cmd: 'choose', ref, option: String(option ?? '') }, { navigates: true });
+    await settle(id);
+    return r;
+  },
+
+  async dialog({ tab, accept, text }) {
+    const id = agentTab(tab);
+    return page(id, { cmd: 'dialog', accept: !!accept, text });
+  },
+
+  // Files arrive in chunks: messages from the native host are capped at 1 MB.
+  upload_chunk({ id, data }) {
+    if (!uploadChunks.has(id)) uploadChunks.set(id, []);
+    uploadChunks.get(id).push(data);
+    return { received: uploadChunks.get(id).length };
+  },
+
+  async upload({ tab, ref, selector, files }) {
+    const assembled = (files || []).map(f => ({ name: f.name, type: f.type, data: (uploadChunks.get(f.upload_id) || []).join('') }));
+    for (const f of files || []) uploadChunks.delete(f.upload_id);
+    const id = agentTab(tab);
+    if (!assembled.length) throw new Error('No files given.');
+    return page(id, { cmd: 'upload', ref, selector, files: assembled });
+  },
+
   async hand_over({ tab, message }) {
     const id = agentTab(tab);
     setControl(id, 'user', message || 'Claude is waiting for you');
@@ -318,8 +354,15 @@ async function run(tool, args) {
   const fn = tools[tool];
   if (!fn) throw new Error(`Unknown tool ${tool}`);
   openedSinceCommand = [];
-  const result = await fn(args);
-  if (!openedSinceCommand.length) return result;
-  const note = `Opened new agent tab(s) ${openedSinceCommand.join(', ')}; pass tab to use them.`;
-  return typeof result === 'string' ? `${result}\n${note}` : { ...result, opened_tabs: openedSinceCommand, note };
+  dialogsSinceCommand = [];
+  let result = await fn(args);
+  if (typeof result === 'object' && result) delete result.dialogs;
+  const extra = {};
+  if (openedSinceCommand.length) {
+    extra.opened_tabs = openedSinceCommand;
+    extra.note = `Opened new agent tab(s) ${openedSinceCommand.join(', ')}; pass tab to use them.`;
+  }
+  if (dialogsSinceCommand.length) extra.dialogs = dialogsSinceCommand;
+  if (!Object.keys(extra).length) return result;
+  return typeof result === 'string' ? `${result}\n${JSON.stringify(extra, null, 2)}` : { ...result, ...extra };
 }

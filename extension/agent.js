@@ -136,6 +136,7 @@
   browser.runtime.connect({ name: 'agent-ui' }).onDisconnect.addListener(() => {
     for (const type of GUARDED) window.removeEventListener(type, guard, { capture: true });
     control = 'released';
+    restoreDialogs();
     host.remove();
   });
 
@@ -330,7 +331,10 @@
   }
 
   async function click(ref) {
-    const el = getRef(ref);
+    return clickEl(getRef(ref), ref);
+  }
+
+  async function clickEl(el, ref) {
     const { x, y, target, covered } = await pointAt(el);
     ripple(x, y);
     for (const t of ['pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'pointermove', 'mousemove']) target.dispatchEvent(mouse(t, x, y));
@@ -341,7 +345,7 @@
     target.dispatchEvent(mouse('mouseup', x, y));
     target.click(); // HTMLElement.click() runs activation: links, submit buttons, checkboxes
     return {
-      clicked: `${ref} ${describe(el)}`,
+      clicked: `${ref ? ref + ' ' : ''}${describe(el)}`,
       ...(covered ? { warning: `It was covered by ${describe(covered)} at that point (a dialog or banner?); clicked the element directly.` } : {}),
     };
   }
@@ -488,6 +492,117 @@
     return { scrollWidth: se.scrollWidth, scrollHeight: se.scrollHeight, innerWidth, innerHeight };
   }
 
+  // ---------- native dialogs ----------
+  // alert/confirm/prompt would freeze the tab until dismissed by hand. While Claude has
+  // control they are answered instead: alert is acknowledged; confirm/prompt take the
+  // one-shot answer set with the dialog tool, else they are dismissed (never accepted
+  // by default). Each dialog is reported to Claude. The user gets real dialogs.
+  const dialogLog = [];
+  let nextAnswer = null; // { accept, text }
+  const pageWin = window.wrappedJSObject;
+  const nativeDialogs = { alert: pageWin.alert, confirm: pageWin.confirm, prompt: pageWin.prompt };
+  function answerDialog(type, message, defaultValue) {
+    if (control !== 'agent') return nativeDialogs[type].call(pageWin, message, defaultValue);
+    const a = nextAnswer;
+    nextAnswer = null;
+    const accept = type === 'alert' || !!a?.accept;
+    const value = type === 'confirm' ? accept : type === 'prompt' ? (accept ? String(a?.text ?? defaultValue ?? '') : null) : undefined;
+    dialogLog.push({
+      type,
+      message: clip(String(message ?? ''), 300),
+      answer: type === 'alert' ? 'OK' : accept ? (type === 'prompt' ? `accepted with "${value}"` : 'accepted') : a ? 'dismissed' : 'dismissed (no answer was set; call dialog first to accept)',
+    });
+    return value;
+  }
+  for (const type of ['alert', 'confirm', 'prompt']) exportFunction((m, d) => answerDialog(type, m, d), window, { defineAs: type });
+  function restoreDialogs() {
+    for (const type of ['alert', 'confirm', 'prompt']) pageWin[type] = nativeDialogs[type];
+  }
+  function setDialogAnswer(accept, text) {
+    nextAnswer = { accept: !!accept, text };
+    return { next_dialog: accept ? `accept${text != null ? ` with "${text}"` : ''}` : 'dismiss' };
+  }
+
+  // ---------- page text ----------
+  function pageText(selector, max) {
+    const el = selector ? document.querySelector(selector) : document.body;
+    if (!el) throw new Error(`No element matches ${selector}.`);
+    let t = (el.innerText || '').replace(/\n{3,}/g, '\n\n').trim();
+    if (t.length > max) t = `${t.slice(0, max)}\n… truncated at ${max} chars; pass a selector or raise max_chars`;
+    return { text: `url: ${location.href}\ntitle: ${document.title}\n\n${t}` };
+  }
+
+  // ---------- custom dropdowns ----------
+  const OPTION_SEL = '[role="option"], .select2-results__option, .dropdown-item, [role="menuitem"], .ts-dropdown .option, .choices__item--choice, .chosen-results li';
+  const visibleOptions = () => [...document.querySelectorAll(OPTION_SEL)]
+    .filter(o => o.getBoundingClientRect().height > 0 && o.checkVisibility?.() !== false);
+  function matchOption(opts, wanted) {
+    const w = norm(wanted).toLowerCase();
+    return opts.find(o => norm(o.innerText).toLowerCase() === w) || opts.find(o => norm(o.innerText).toLowerCase().includes(w));
+  }
+  async function choose(ref, option) {
+    const el = getRef(ref);
+    if (el.localName === 'select') return fill(ref, option, false);
+    await clickEl(el, ref);
+    let found;
+    for (let i = 0; i < 20 && !(found = matchOption(visibleOptions(), option)); i++) {
+      if (i === 3) {
+        // Searchable lists (Select2, Tom Select…) may only render matches after typing.
+        const a = document.activeElement;
+        const search = a?.matches?.('input:not([type=hidden]), textarea') ? a
+          : document.querySelector('.select2-container--open .select2-search__field, input[aria-expanded="true"]');
+        if (search) {
+          search.focus();
+          if (!document.execCommand('insertText', false, option)) {
+            search.value = option;
+            search.dispatchEvent(new InputEvent('input', { bubbles: true, data: option, inputType: 'insertText' }));
+          }
+          search.dispatchEvent(new KeyboardEvent('keyup', { key: option.slice(-1), bubbles: true }));
+        }
+      }
+      await sleep(150);
+    }
+    if (!found) {
+      const names = visibleOptions().slice(0, 25).map(o => norm(o.innerText)).filter(Boolean);
+      throw new Error(`No option matching "${option}". Visible options: ${names.join(' | ') || 'none (the list did not open; try click then snapshot)'}`);
+    }
+    await clickEl(found);
+    return { chosen: norm(found.innerText) };
+  }
+
+  // ---------- file upload ----------
+  async function upload(ref, selector, files) {
+    let input;
+    if (ref) {
+      const el = getRef(ref);
+      input = el.matches('input[type=file]') ? el
+        : el.querySelector?.('input[type=file]') || el.control || (el.htmlFor && document.getElementById(el.htmlFor));
+    } else if (selector) {
+      input = document.querySelector(selector);
+    } else {
+      const all = document.querySelectorAll('input[type=file]');
+      if (all.length !== 1) throw new Error(`${all.length} file inputs on the page; pass ref or selector.`);
+      input = all[0];
+    }
+    if (!input?.matches?.('input[type=file]')) throw new Error('That is not a file input (or a label/button containing one).');
+    if (files.length > 1 && !input.multiple) throw new Error('This file input accepts one file.');
+    if (input.getBoundingClientRect().width > 0 && input.checkVisibility?.() !== false) {
+      const { x, y } = await pointAt(input);
+      ripple(x, y);
+    }
+    const dt = new DataTransfer();
+    for (const f of files) {
+      const bin = atob(f.data);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      dt.items.add(new File([bytes], f.name, { type: f.type }));
+    }
+    input.files = dt.files;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    return { uploaded: files.map(f => f.name), to: describe(input) };
+  }
+
   // ---------- command dispatch ----------
   const handlers = {
     ping: () => ({ ok: true }),
@@ -499,10 +614,21 @@
     scroll: m => scroll(m.direction, m.ref),
     wait_for: m => waitFor(m),
     ui: m => setUiVisible(m.visible),
+    text: m => pageText(m.selector, m.max),
+    choose: m => choose(m.ref, m.option),
+    upload: m => upload(m.ref, m.selector, m.files),
+    dialog: m => setDialogAnswer(m.accept, m.text),
   };
+  const QUIET = new Set(['ping', 'state']);
   browser.runtime.onMessage.addListener(msg => {
     const fn = handlers[msg?.cmd];
     if (!fn) return;
-    return Promise.resolve().then(() => fn(msg)).catch(e => ({ error: e?.message || String(e) }));
+    return Promise.resolve().then(() => fn(msg))
+      .catch(e => ({ error: e?.message || String(e) }))
+      .then(r => {
+        // Report dialogs the page raised since the last command along with this reply.
+        if (dialogLog.length && !QUIET.has(msg.cmd) && r && typeof r === 'object') r.dialogs = dialogLog.splice(0);
+        return r;
+      });
   });
 })();

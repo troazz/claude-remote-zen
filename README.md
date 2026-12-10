@@ -76,8 +76,12 @@ Claude opens an agent tab, reads it with `snapshot`, acts through element refs, 
 | `open_tab` | Open an agent tab at a URL, in front or in the background |
 | `navigate` | Load a URL, or go back, forward or reload |
 | `snapshot` | Read the page: headings, text and interactive elements with refs such as `[e12] button "Sign in"` |
+| `text` | Read the page's text (or one element's, by CSS selector) without refs |
 | `click` | Move the cursor to an element and click it, waiting for any navigation |
 | `fill` | Set a text field, textarea, contenteditable, select or checkbox, and optionally submit the form |
+| `choose` | Pick an option in a native select or a custom dropdown (Select2, `role=listbox`), searching it if needed |
+| `upload` | Attach local files to a file input, including hidden ones |
+| `dialog` | Set the answer for the next `confirm()` / `prompt()` dialog |
 | `press_key` | Press Enter, Escape, Tab, arrow keys or a character |
 | `scroll` | Scroll by a page, to the top or bottom, or to an element |
 | `wait_for` | Wait for text or a CSS selector to appear or disappear |
@@ -100,7 +104,8 @@ Claude opens an agent tab, reads it with `snapshot`, acts through element refs, 
 ## Limits
 
 - Clicks and key presses are synthetic events (`isTrusted: false`). Firefox extensions have no debugger API for real input. Normal forms, buttons and links work. Native file pickers, some popups and sites that require real user input may not.
-- A page's `alert()` or `confirm()` dialog pauses the page until you dismiss it.
+- Native dialogs in agent tabs never freeze the page: `alert()` is acknowledged, and `confirm()` / `prompt()` use the answer set with `dialog` or are dismissed (never accepted by default). Each dialog is reported to Claude. When you have control, you get the real dialogs. `beforeunload` prompts and dialogs inside iframes are not intercepted.
+- Uploads are limited to 50 MB in total per call.
 - Snapshots don't include the contents of cross-origin iframes.
 - Extensions can't script browser pages such as `about:`, addons.mozilla.org or the PDF viewer.
 - Reloading or updating the extension releases any open agent tabs; Claude has to open new ones.

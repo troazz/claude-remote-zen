@@ -161,6 +161,60 @@ server.registerTool('run_js', {
   inputSchema: { tab, code: z.string() },
 }, call('run_js'));
 
+server.registerTool('text', {
+  description: 'Read the readable text of the agent tab (or of one element by CSS selector), without element refs. Use for articles, tables and messages; use snapshot when you need to act.',
+  inputSchema: {
+    tab,
+    selector: z.string().optional().describe('CSS selector to read only part of the page'),
+    max_chars: z.number().int().optional().describe('Truncate output (default 20000)'),
+  },
+}, call('text'));
+
+server.registerTool('choose', {
+  description: 'Pick an option in a dropdown: a native select, or a custom list such as Select2 or a role=listbox/combobox. Opens it, types into its search box if needed, and clicks the matching option (exact label first, then partial).',
+  inputSchema: { tab, ref: ref.describe('The select, combobox or the element that opens the list'), option: z.string().describe('Option label to pick') },
+}, call('choose'));
+
+server.registerTool('dialog', {
+  description: 'Set the answer for the next confirm() or prompt() dialog in the agent tab, then do the action that raises it. Without an answer set, such dialogs are dismissed; alert() is always acknowledged. Every dialog the page raises is reported in the next result as "dialogs".',
+  inputSchema: {
+    tab,
+    accept: z.boolean().describe('true = OK, false = Cancel'),
+    text: z.string().optional().describe('Text to enter for a prompt() dialog'),
+  },
+}, call('dialog'));
+
+const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', pdf: 'application/pdf',
+  txt: 'text/plain', csv: 'text/csv', json: 'application/json', xml: 'application/xml', zip: 'application/zip',
+  doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+const CHUNK_CHARS = 700000; // base64 chars per message, under the 1 MB native-messaging cap
+const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+
+server.registerTool('upload', {
+  description: 'Attach local files to a file input in the agent tab. ref may be the file input or a label/button containing it; with neither ref nor selector, the page\'s only file input is used (hidden ones too).',
+  inputSchema: {
+    tab,
+    paths: z.array(z.string()).min(1).describe('Absolute paths of local files'),
+    ref: ref.optional(),
+    selector: z.string().optional().describe('CSS selector of the file input'),
+  },
+}, async ({ tab, paths, ref, selector }) => {
+  try {
+    const resolved = paths.map(p => path.resolve(p.replace(/^~(?=\/|$)/, os.homedir())));
+    const total = resolved.reduce((n, p) => n + fs.statSync(p).size, 0);
+    if (total > MAX_UPLOAD_BYTES) throw new Error(`Files total ${(total / 1048576).toFixed(1)} MB; the limit is ${MAX_UPLOAD_BYTES / 1048576} MB.`);
+    const files = [];
+    for (const p of resolved) {
+      const data = fs.readFileSync(p).toString('base64');
+      const upload_id = `${process.pid}-${Date.now()}-${files.length}`;
+      for (let i = 0; i < data.length; i += CHUNK_CHARS) await send('upload_chunk', { id: upload_id, data: data.slice(i, i + CHUNK_CHARS) });
+      files.push({ name: path.basename(p), type: MIME[path.extname(p).slice(1).toLowerCase()] || 'application/octet-stream', upload_id });
+    }
+    return text(await send('upload', { tab, ref, selector, files }, 120000));
+  } catch (e) { return fail(e); }
+});
+
 server.registerTool('hand_over', {
   description: 'Give the agent tab to the user for review or a decision, e.g. when a draft is ready or before saving, submitting, paying or deleting. Brings the tab to the front and shows your message in its bar with a reply box; you are paused until they hand it back. Then call wait_for_handback.',
   inputSchema: {
