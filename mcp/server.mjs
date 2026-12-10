@@ -70,7 +70,7 @@ const tab = z.number().int().optional().describe('Agent tab id from open_tab. De
 const ref = z.string().describe('Element ref from the latest snapshot, e.g. "e12"');
 
 server.registerTool('open_tab', {
-  description: 'Open a new agent tab in Zen and load a URL. Agent tabs share the user\'s logins, are marked as Claude\'s, and show Claude\'s cursor with a Take Over button. This is the only way to get a tab: the user\'s own tabs cannot be listed or touched.',
+  description: 'Open a new agent tab in Zen and load a URL. Agent tabs share the user\'s logins, are marked as Claude\'s, and show Claude\'s cursor with a Take Over button. An agent tab closes itself after 15 minutes without a command, unless the user has control. This is the only way to get a tab: the user\'s own tabs cannot be listed or touched.',
   inputSchema: {
     url: z.string().describe('URL to load'),
     background: z.boolean().optional().describe('Open without switching to it (default false: the user can watch)'),

@@ -5,7 +5,7 @@
 'use strict';
 
 const HOST = 'zen_claude_bridge';
-const agentTabs = new Map(); // tabId -> { control: 'agent' | 'user', note: string|null }
+const agentTabs = new Map(); // tabId -> { control: 'agent' | 'user', note: string|null, lastActive: ms }
 const handbackWaiters = new Map(); // tabId -> Set of resolve(reason)
 const groupByWindow = new Map(); // windowId -> tab group id
 let lastTab = null;
@@ -35,6 +35,7 @@ function agentTab(id, { acting = true } = {}) {
   if (tabId == null) throw new Error('No agent tab yet. Open one with open_tab.');
   const t = agentTabs.get(tabId);
   if (!t) throw new Error(`Tab ${tabId} is not an agent tab. Claude can only use tabs it opened with open_tab.`);
+  t.lastActive = Date.now();
   if (acting && t.control === 'user') {
     throw new Error(`user_has_control: the user took over tab ${tabId}. Wait until they click "Hand back to Claude", then retry.`);
   }
@@ -46,7 +47,7 @@ function agentTab(id, { acting = true } = {}) {
 let openedSinceCommand = [];
 
 async function adopt(tab, { select = true } = {}) {
-  agentTabs.set(tab.id, { control: 'agent', note: null });
+  agentTabs.set(tab.id, { control: 'agent', note: null, lastActive: Date.now() });
   if (select) lastTab = tab.id;
   return markTab(tab);
 }
@@ -71,6 +72,16 @@ async function markTab(tab) {
     }
   }
 }
+
+// Close agent tabs Claude has left idle. A tab the user controls is never closed:
+// they may be reviewing it, and the clock restarts when they hand it back.
+const IDLE_CLOSE_MS = 15 * 60 * 1000;
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, t] of agentTabs) {
+    if (t.control === 'agent' && now - t.lastActive > IDLE_CLOSE_MS) browser.tabs.remove(id).catch(() => {});
+  }
+}, 60 * 1000);
 
 browser.tabs.onCreated.addListener(tab => {
   if (tab.openerTabId != null && agentTabs.has(tab.openerTabId)) { // popups and target=_blank
@@ -103,6 +114,7 @@ function setControl(tabId, control, note = null, reply = null) {
   if (!t) return;
   t.control = control;
   t.note = control === 'user' ? note : null;
+  t.lastActive = Date.now();
   if (control === 'agent') resolveHandback(tabId, 'handed_back', reply);
   browser.tabs.sendMessage(tabId, { cmd: 'state', control, note: t.note }, { frameId: 0 }).catch(() => {});
 }
