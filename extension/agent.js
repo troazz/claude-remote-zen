@@ -28,7 +28,16 @@
       border-radius: 999px; background: #2b2a28; color: #faf9f5; font: 400 13px/1.2 system-ui, sans-serif; outline: none; }
     .reply::placeholder { color: #a8a49c; }
     .reply:focus-visible { border-color: #d97757; }
-    :host([data-control="user"]) .reply { display: block; }
+    :host([data-control="user"]) .reply, :host([data-asking]) .reply { display: block; }
+    :host([data-asking]) .bar { flex-wrap: wrap; row-gap: 10px; width: min(560px, 92vw); box-sizing: border-box;
+      padding: 14px 14px 12px 18px; border-radius: 16px; }
+    :host([data-asking]) .label { flex: 1 1 calc(100% - 20px); font-size: 14px; line-height: 1.45; }
+    :host([data-asking]) .choices { display: flex; flex-wrap: wrap; gap: 8px; flex-basis: 100%; }
+    :host([data-asking]) .choices:empty { display: none; }
+    :host([data-asking]) .reply { flex: 1 1 auto; }
+    .choices { display: none; }
+    .choices button { background: #3a3835; color: #faf9f5; }
+    .choices button:hover { background: #4a4845; }
     :host([data-control="user"]) .bar { border-radius: 18px; }
     button { flex: none; }
     .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #d97757; animation: pulse 1.4s ease-in-out infinite; }
@@ -61,7 +70,7 @@
     <div class="shield"></div>
     <div class="frame"></div>
     <div class="cursor"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3l14 8.2-6.3 1.5L9.4 19z" fill="#d97757" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg><span>Claude</span></div>
-    <div class="bar" role="status" aria-live="polite"><span class="dot"></span><span class="label"></span><input class="reply" type="text" aria-label="Message for Claude" placeholder="Message for Claude (optional)"><button type="button"></button></div>`;
+    <div class="bar" role="status" aria-live="polite"><span class="dot"></span><span class="label"></span><span class="choices"></span><input class="reply" type="text" aria-label="Message for Claude" placeholder="Message for Claude (optional)"><button type="button"></button></div>`;
   try {
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(CSS);
@@ -72,19 +81,41 @@
     root.prepend(style);
   }
   const $ = s => root.querySelector(s);
-  const bar = $('.bar'), label = $('.label'), button = $('button'), reply = $('.reply'), cursorEl = $('.cursor');
+  const bar = $('.bar'), label = $('.label'), button = $('.bar > button'), reply = $('.reply'), choicesEl = $('.choices'), cursorEl = $('.cursor');
 
   let control = 'agent';
   // note: Claude's message when it handed the tab over (e.g. "Draft ready, please review").
-  function setControl(c, note = null) {
+  // ask: a question Claude is waiting on ({ question, choices }); Claude keeps control.
+  let asking = null;
+  function setControl(c, note = null, ask = null) {
     if (control === 'released') return;
     control = c;
+    asking = c === 'agent' ? ask : null;
     host.dataset.control = c;
-    label.textContent = c === 'agent' ? 'Claude is working in this tab' : note ? `Claude: ${note}` : 'You have control';
-    button.textContent = c === 'agent' ? 'Take over' : 'Hand back to Claude';
+    host.toggleAttribute('data-asking', !!asking);
+    label.textContent = asking ? `Claude asks: ${asking.question}`
+      : c === 'agent' ? 'Claude is working in this tab' : note ? `Claude: ${note}` : 'You have control';
+    button.textContent = asking ? 'Send' : c === 'agent' ? 'Take over' : 'Hand back to Claude';
+    reply.placeholder = asking ? 'Your answer' : 'Message for Claude (optional)';
+    choicesEl.replaceChildren(...(asking?.choices || []).map(text => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = text;
+      b.addEventListener('click', () => sendAnswer(text));
+      return b;
+    }));
+  }
+  function sendAnswer(text) {
+    browser.runtime.sendMessage({ type: 'answer', text });
+    reply.value = '';
+    setControl('agent');
   }
   setControl('agent');
   button.addEventListener('click', async () => {
+    if (asking) {
+      if (reply.value.trim()) sendAnswer(reply.value.trim()); else reply.focus();
+      return;
+    }
     const next = control === 'agent' ? 'user' : 'agent';
     const msg = { type: 'setControl', control: next };
     if (next === 'agent') { msg.reply = reply.value; reply.value = ''; }
@@ -92,7 +123,7 @@
     setControl(r?.control ?? next, r?.note);
   });
   reply.addEventListener('keydown', e => { if (e.key === 'Enter') button.click(); });
-  browser.runtime.sendMessage({ type: 'getControl' }).then(r => r && setControl(r.control, r.note), () => {});
+  browser.runtime.sendMessage({ type: 'getControl' }).then(r => r && setControl(r.control, r.note, r.ask), () => {});
 
   // Mount as soon as <html> exists and re-mount if the page removes us.
   function mount() {
@@ -110,7 +141,7 @@
   // script are untrusted, so they pass; anything aimed at the bar passes too.
   // Only the status bar is exempt; the shield is inside the same shadow root but must block.
   function onBar(e) {
-    if (e.type.startsWith('key')) return root.activeElement === button;
+    if (e.type.startsWith('key')) return !!root.activeElement && bar.contains(root.activeElement);
     const p = e.touches?.[0] ?? e;
     if (p.clientX == null) return false;
     const r = bar.getBoundingClientRect();
@@ -126,7 +157,7 @@
     e.preventDefault();
     e.stopImmediatePropagation();
     if (e.type === 'mousedown') nudge();
-    if (e.type === 'keydown') { nudge(); button.focus(); } // keyboard users land on Take over
+    if (e.type === 'keydown') { nudge(); (asking ? reply : button).focus(); } // keyboard users land on the bar
   }
   const GUARDED = ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick', 'auxclick',
     'contextmenu', 'wheel', 'touchstart', 'touchmove', 'keydown', 'keypress', 'keyup'];
@@ -182,6 +213,7 @@
     if (tag === 'select') return 'select';
     if (role && ROLES.test(role)) return role;
     if (el.isContentEditable && !el.parentElement?.isContentEditable) return 'textbox';
+    if (el.getAttribute('draggable') === 'true' || ((st.cursor === 'grab' || st.cursor === 'move') && parentSt?.cursor !== st.cursor)) return 'draggable';
     if (el.hasAttribute('onclick') || el.getAttribute('tabindex') === '0') return 'clickable';
     if (st.cursor === 'pointer' && parentSt?.cursor !== 'pointer') return 'clickable';
     return null;
@@ -318,7 +350,8 @@
   }
 
   const mouse = (type, x, y, extra = {}) => {
-    const init = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, button: 0, ...extra };
+    const bubbles = !/enter|leave/.test(type);
+    const init = { bubbles, cancelable: bubbles, composed: true, clientX: x, clientY: y, button: 0, ...extra };
     return type.startsWith('pointer') ? new PointerEvent(type, { pointerId: 1, pointerType: 'mouse', isPrimary: true, ...init }) : new MouseEvent(type, init);
   };
 
@@ -492,6 +525,90 @@
     return { scrollWidth: se.scrollWidth, scrollHeight: se.scrollHeight, innerWidth, innerHeight };
   }
 
+  // ---------- hover & drag ----------
+  let hovered = null;
+  async function hover(ref) {
+    const el = getRef(ref);
+    const { x, y, target } = await pointAt(el);
+    // Like a real pointer: out/over bubble once; leave/enter go to each ancestor exited/entered.
+    const chain = n => { const a = []; for (; n; n = n.parentElement) a.push(n); return a; };
+    const prev = hovered?.isConnected ? hovered : null;
+    const oldChain = prev ? chain(prev) : [], newChain = chain(target);
+    if (prev && prev !== target) {
+      prev.dispatchEvent(mouse('pointerout', x, y));
+      prev.dispatchEvent(mouse('mouseout', x, y));
+      for (const n of oldChain.filter(n => !newChain.includes(n))) { n.dispatchEvent(mouse('pointerleave', x, y)); n.dispatchEvent(mouse('mouseleave', x, y)); }
+    }
+    if (prev !== target) {
+      target.dispatchEvent(mouse('pointerover', x, y));
+      target.dispatchEvent(mouse('mouseover', x, y));
+      for (const n of newChain.filter(n => !oldChain.includes(n)).reverse()) { n.dispatchEvent(mouse('pointerenter', x, y)); n.dispatchEvent(mouse('mouseenter', x, y)); }
+    }
+    target.dispatchEvent(mouse('pointermove', x, y));
+    target.dispatchEvent(mouse('mousemove', x, y));
+    hovered = target;
+    return { hovered: `${ref} ${describe(el)}`, note: 'Menus opened only by CSS :hover do not react to synthetic hover; click them instead.' };
+  }
+
+  function placeCursor(x, y, ms) {
+    cursorEl.style.setProperty('--d', `${document.hidden || reducedMotion ? 0 : ms}ms`);
+    cursorEl.style.transform = `translate(${x - 5}px, ${y - 3}px)`;
+    cur = { x, y };
+  }
+
+  function refOrSelector(ref, selector, what) {
+    if (ref) return getRef(ref);
+    const el = selector && document.querySelector(selector);
+    if (!el) throw new Error(`No ${what} element: give a ref from the snapshot or a CSS selector that matches.`);
+    return el;
+  }
+
+  async function drag(fromRef, toRef, fromSel, toSel) {
+    const src = refOrSelector(fromRef, fromSel, 'source'), dst = refOrSelector(toRef, toSel, 'target');
+    fromRef = fromRef || fromSel;
+    toRef = toRef || toSel;
+    const a = center(src);
+    await moveCursor(a.x, a.y);
+    ripple(a.x, a.y);
+    const dragSrc = src.closest('[draggable="true"]') || (src.draggable ? src : null);
+    const opts = (x, y, extra) => ({ bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, ...extra });
+    src.dispatchEvent(mouse('pointerdown', a.x, a.y, { buttons: 1 }));
+    src.dispatchEvent(mouse('mousedown', a.x, a.y, { buttons: 1 }));
+    const dt = dragSrc ? new DataTransfer() : null;
+    if (dragSrc) dragSrc.dispatchEvent(new DragEvent('dragstart', opts(a.x, a.y, { dataTransfer: dt })));
+    dst.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+    const r = dst.getBoundingClientRect();
+    const b = { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+    const steps = 14;
+    let over = null;
+    for (let i = 1; i <= steps; i++) {
+      const x = Math.round(a.x + (b.x - a.x) * i / steps), y = Math.round(a.y + (b.y - a.y) * i / steps);
+      placeCursor(x, y, 30);
+      const under = hitTest(x, y) || document.body;
+      if (dragSrc) {
+        if (under !== over) {
+          over?.dispatchEvent(new DragEvent('dragleave', opts(x, y, { dataTransfer: dt })));
+          under.dispatchEvent(new DragEvent('dragenter', opts(x, y, { dataTransfer: dt })));
+          over = under;
+        }
+        under.dispatchEvent(new DragEvent('dragover', opts(x, y, { dataTransfer: dt })));
+      } else {
+        under.dispatchEvent(mouse('pointermove', x, y, { buttons: 1 }));
+        under.dispatchEvent(mouse('mousemove', x, y, { buttons: 1 }));
+      }
+      if (!document.hidden) await sleep(30);
+    }
+    const end = hitTest(b.x, b.y) || dst;
+    if (dragSrc) {
+      end.dispatchEvent(new DragEvent('drop', opts(b.x, b.y, { dataTransfer: dt })));
+      dragSrc.dispatchEvent(new DragEvent('dragend', opts(b.x, b.y, { dataTransfer: dt })));
+    }
+    end.dispatchEvent(mouse('pointerup', b.x, b.y));
+    end.dispatchEvent(mouse('mouseup', b.x, b.y));
+    ripple(b.x, b.y);
+    return { dragged: `${fromRef} ${describe(src)} → ${toRef} ${describe(dst)}`, mode: dragSrc ? 'html5 drag-and-drop' : 'pointer moves' };
+  }
+
   // ---------- native dialogs ----------
   // alert/confirm/prompt would freeze the tab until dismissed by hand. While Claude has
   // control they are answered instead: alert is acknowledged; confirm/prompt take the
@@ -606,7 +723,7 @@
   // ---------- command dispatch ----------
   const handlers = {
     ping: () => ({ ok: true }),
-    state: m => { setControl(m.control, m.note); if (m.control === 'user' && m.note) reply.focus(); return { ok: true }; },
+    state: m => { setControl(m.control, m.note, m.ask); if ((m.control === 'user' && m.note) || m.ask) reply.focus(); return { ok: true }; },
     snapshot: m => snapshot(m.max),
     click: m => click(m.ref),
     fill: m => fill(m.ref, m.value, m.submit),
@@ -618,6 +735,8 @@
     choose: m => choose(m.ref, m.option),
     upload: m => upload(m.ref, m.selector, m.files),
     dialog: m => setDialogAnswer(m.accept, m.text),
+    hover: m => hover(m.ref),
+    drag: m => drag(m.from_ref, m.to_ref, m.from_selector, m.to_selector),
   };
   const QUIET = new Set(['ping', 'state']);
   browser.runtime.onMessage.addListener(msg => {

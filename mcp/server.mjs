@@ -3,6 +3,7 @@
 // native host's Unix socket. It can only reach agent tabs: the extension refuses
 // any tab it did not open, and there is no tool that lists the user's tabs.
 import net from 'node:net';
+import vm from 'node:vm';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,6 +14,8 @@ import { SOCKET_PATH } from '../host/socket-path.mjs';
 
 const MAX_IMAGE_SIDE = 7900; // Claude rejects images over 8000px on a side
 const SHOT_DIR = path.join(os.homedir(), 'Pictures', 'zen-claude');
+
+const expandHome = p => path.resolve(p.replace(/^~(?=\/|$)/, os.homedir()));
 
 // --- bridge connection ---
 let conn = null;
@@ -140,21 +143,24 @@ server.registerTool('screenshot', {
     save_to: z.string().optional().describe('File path for the PNG'),
     scale: z.number().positive().max(4).optional().describe('Pixels per CSS pixel (default 1)'),
   },
-}, async ({ save_to, ...args }) => {
+}, async args => {
   try {
-    const shot = await send('screenshot', args, 90000);
-    const file = save_to
-      ? path.resolve(save_to.replace(/^~(?=\/|$)/, os.homedir()))
-      : path.join(SHOT_DIR, `tab${shot.tab}-${new Date().toISOString().replace(/[:.]/g, '-')}.png`);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, Buffer.from(shot.data, 'base64'));
-    const info = `Saved ${shot.width}x${shot.height} screenshot of ${shot.url} to ${file}`;
-    const content = [{ type: 'text', text: info }];
+    const shot = await takeScreenshot(args);
+    const content = [{ type: 'text', text: shot.info }];
     if (shot.width <= MAX_IMAGE_SIDE && shot.height <= MAX_IMAGE_SIDE) content.push({ type: 'image', data: shot.data, mimeType: 'image/png' });
     else content[0].text += ' (too large to return inline; open the file)';
     return { content };
   } catch (e) { return fail(e); }
 });
+
+async function takeScreenshot({ save_to, ...args }) {
+  const shot = await send('screenshot', args, 90000);
+  const file = save_to ? expandHome(save_to)
+    : path.join(SHOT_DIR, `tab${shot.tab}-${new Date().toISOString().replace(/[:.]/g, '-')}.png`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, Buffer.from(shot.data, 'base64'));
+  return { ...shot, file, info: `Saved ${shot.width}x${shot.height} screenshot of ${shot.url} to ${file}` };
+}
 
 server.registerTool('run_js', {
   description: 'Run JavaScript in the agent tab (page DOM, extension-isolated world) as the body of an async function; return a JSON-serialisable value. For checks that snapshot cannot express.',
@@ -199,20 +205,114 @@ server.registerTool('upload', {
     ref: ref.optional(),
     selector: z.string().optional().describe('CSS selector of the file input'),
   },
-}, async ({ tab, paths, ref, selector }) => {
+}, async args => {
+  try { return text(await uploadFiles(args)); } catch (e) { return fail(e); }
+});
+
+async function uploadFiles({ tab, paths, ref, selector }) {
+  const resolved = paths.map(expandHome);
+  const total = resolved.reduce((n, p) => n + fs.statSync(p).size, 0);
+  if (total > MAX_UPLOAD_BYTES) throw new Error(`Files total ${(total / 1048576).toFixed(1)} MB; the limit is ${MAX_UPLOAD_BYTES / 1048576} MB.`);
+  const files = [];
+  for (const p of resolved) {
+    const data = fs.readFileSync(p).toString('base64');
+    const upload_id = `${process.pid}-${Date.now()}-${files.length}`;
+    for (let i = 0; i < data.length; i += CHUNK_CHARS) await send('upload_chunk', { id: upload_id, data: data.slice(i, i + CHUNK_CHARS) });
+    files.push({ name: path.basename(p), type: MIME[path.extname(p).slice(1).toLowerCase()] || 'application/octet-stream', upload_id });
+  }
+  return send('upload', { tab, ref, selector, files }, 120000);
+}
+
+server.registerTool('hover', {
+  description: 'Move Claude\'s cursor over an element and fire mouseover/mousemove, e.g. to open a JavaScript dropdown menu or show a tooltip. Menus opened only by CSS :hover will not react; click those.',
+  inputSchema: { tab, ref },
+}, call('hover'));
+
+server.registerTool('drag', {
+  description: 'Drag one element onto another: HTML5 drag-and-drop when the source is draggable, otherwise stepped pointer/mouse moves (jQuery UI, sortable lists). Give each end as a snapshot ref, or a CSS selector for drop zones that have no ref.',
+  inputSchema: {
+    tab,
+    from_ref: ref.optional().describe('Element to drag'),
+    to_ref: ref.optional().describe('Element to drop onto'),
+    from_selector: z.string().optional(),
+    to_selector: z.string().optional(),
+  },
+}, call('drag'));
+
+async function downloadFile({ save_to, ...args }) {
+  const r = await send('download', args, (args.timeout_ms ?? 120000) + 20000);
+  if (save_to) {
+    const dest = expandHome(save_to);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(r.path, dest);
+    r.copied_to = dest;
+  }
+  return r;
+}
+
+server.registerTool('download', {
+  description: 'Download a file with the user\'s cookies, from a URL (relative to the agent tab) or by clicking a ref that starts a download. Waits until it finishes and returns the saved path (in the Downloads folder), size and type.',
+  inputSchema: {
+    tab,
+    url: z.string().optional(),
+    ref: ref.optional(),
+    save_to: z.string().optional().describe('Also copy the file to this path'),
+    timeout_ms: z.number().int().positive().optional().describe('Default 120000'),
+  },
+}, async args => {
+  try { return text(await downloadFile(args)); } catch (e) { return fail(e); }
+});
+
+server.registerTool('ask', {
+  description: 'Ask the user a question in the agent tab\'s bar and wait for the answer, while you keep control of the tab. Optional choices become one-click buttons; the user can also type an answer. Use hand_over instead when they need to act on the page.',
+  inputSchema: {
+    tab,
+    question: z.string(),
+    choices: z.array(z.string()).max(6).optional(),
+    timeout_ms: z.number().int().positive().max(3600000).optional().describe('Default 600000 (10 minutes)'),
+  },
+}, async args => {
+  try { return text(await send('ask', args, (args.timeout_ms ?? 600000) + 10000)); } catch (e) { return fail(e); }
+});
+
+// --- run: several tool calls in one script ---
+const RUN_MAX_CALLS = 200;
+const RUN_TOOLS = ['open_tab', 'navigate', 'snapshot', 'text', 'click', 'fill', 'choose', 'press_key', 'hover', 'drag',
+  'scroll', 'wait_for', 'run_js', 'dialog', 'list_tabs', 'close_tab'];
+const RUN_TIMEOUTS = { open_tab: 60000, navigate: 60000, wait_for: 70000 };
+
+server.registerTool('run', {
+  description: `Run a JavaScript script that calls the browser tools as async functions, for multi-step flows in one call. Each function takes the same arguments object as its tool, e.g. \`await click({ ref: 'e3' })\`, and returns its result (snapshot/text return a string) or throws. Available: ${RUN_TOOLS.join(', ')}, screenshot (saves a file; returns its path and size), upload, download, sleep(ms), log(...). Calls default to \`tab\` when given. At most ${RUN_MAX_CALLS} calls; return a value to get it back. Runs in a separate vm context without require or process (not a security sandbox).`,
+  inputSchema: {
+    tab,
+    script: z.string().describe('Body of an async function'),
+    timeout_ms: z.number().int().positive().max(1800000).optional().describe('Default 300000'),
+  },
+}, async ({ tab: runTab, script, timeout_ms }) => {
+  const logs = [];
+  let calls = 0;
+  const withTab = args => (runTab != null && args?.tab == null ? { ...args, tab: runTab } : { ...args });
+  const counted = fn => async (args = {}) => {
+    if (++calls > RUN_MAX_CALLS) throw new Error(`run: more than ${RUN_MAX_CALLS} tool calls`);
+    return fn(withTab(args));
+  };
+  const ctx = { log: (...a) => { logs.push(a.map(v => (typeof v === 'string' ? v : JSON.stringify(v))).join(' ')); } };
+  for (const name of RUN_TOOLS) ctx[name] = counted(args => send(name, args, RUN_TIMEOUTS[name] ?? 60000));
+  ctx.screenshot = counted(async args => { const { data, ...rest } = await takeScreenshot(args); return rest; });
+  ctx.upload = counted(uploadFiles);
+  ctx.download = counted(downloadFile);
+  ctx.sleep = ms => new Promise(r => setTimeout(r, Math.min(ms, 60000)));
+  ctx.console = { log: ctx.log };
+  const timeout = timeout_ms ?? 300000;
   try {
-    const resolved = paths.map(p => path.resolve(p.replace(/^~(?=\/|$)/, os.homedir())));
-    const total = resolved.reduce((n, p) => n + fs.statSync(p).size, 0);
-    if (total > MAX_UPLOAD_BYTES) throw new Error(`Files total ${(total / 1048576).toFixed(1)} MB; the limit is ${MAX_UPLOAD_BYTES / 1048576} MB.`);
-    const files = [];
-    for (const p of resolved) {
-      const data = fs.readFileSync(p).toString('base64');
-      const upload_id = `${process.pid}-${Date.now()}-${files.length}`;
-      for (let i = 0; i < data.length; i += CHUNK_CHARS) await send('upload_chunk', { id: upload_id, data: data.slice(i, i + CHUNK_CHARS) });
-      files.push({ name: path.basename(p), type: MIME[path.extname(p).slice(1).toLowerCase()] || 'application/octet-stream', upload_id });
-    }
-    return text(await send('upload', { tab, ref, selector, files }, 120000));
-  } catch (e) { return fail(e); }
+    const promise = vm.runInNewContext(`(async () => {\n${script}\n})()`, vm.createContext(ctx), { timeout: 5000 });
+    let timer;
+    const result = await Promise.race([promise, new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`run timed out after ${timeout / 1000}s`)), timeout); })]);
+    clearTimeout(timer);
+    return text({ result: result ?? null, calls, log: logs });
+  } catch (e) {
+    return { content: [{ type: 'text', text: JSON.stringify({ error: String(e?.message ?? e), calls, log: logs }, null, 2) }], isError: true };
+  }
 });
 
 server.registerTool('hand_over', {

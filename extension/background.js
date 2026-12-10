@@ -5,8 +5,9 @@
 'use strict';
 
 const HOST = 'zen_claude_bridge';
-const agentTabs = new Map(); // tabId -> { control: 'agent' | 'user', note: string|null, lastActive: ms }
+const agentTabs = new Map(); // tabId -> { control: 'agent' | 'user', note: string|null, ask: {question, choices}|null, lastActive: ms }
 const handbackWaiters = new Map(); // tabId -> Set of resolve(reason)
+const answerWaiters = new Map(); // tabId -> resolve(answer) for a pending ask
 const groupByWindow = new Map(); // windowId -> tab group id
 let lastTab = null;
 
@@ -50,7 +51,7 @@ let dialogsSinceCommand = [];
 const uploadChunks = new Map(); // upload id -> [base64 chunk, ...]
 
 async function adopt(tab, { select = true } = {}) {
-  agentTabs.set(tab.id, { control: 'agent', note: null, lastActive: Date.now() });
+  agentTabs.set(tab.id, { control: 'agent', note: null, ask: null, lastActive: Date.now() });
   if (select) lastTab = tab.id;
   return markTab(tab);
 }
@@ -82,7 +83,7 @@ const IDLE_CLOSE_MS = 15 * 60 * 1000;
 setInterval(() => {
   const now = Date.now();
   for (const [id, t] of agentTabs) {
-    if (t.control === 'agent' && now - t.lastActive > IDLE_CLOSE_MS) browser.tabs.remove(id).catch(() => {});
+    if (t.control === 'agent' && !t.ask && now - t.lastActive > IDLE_CLOSE_MS) browser.tabs.remove(id).catch(() => {});
   }
 }, 60 * 1000);
 
@@ -95,6 +96,7 @@ browser.tabs.onCreated.addListener(tab => {
 browser.tabs.onRemoved.addListener(id => {
   agentTabs.delete(id);
   resolveHandback(id, 'closed');
+  answerWaiters.get(id)?.(null);
   if (lastTab === id) lastTab = null;
 });
 
@@ -119,7 +121,12 @@ function setControl(tabId, control, note = null, reply = null) {
   t.note = control === 'user' ? note : null;
   t.lastActive = Date.now();
   if (control === 'agent') resolveHandback(tabId, 'handed_back', reply);
-  browser.tabs.sendMessage(tabId, { cmd: 'state', control, note: t.note }, { frameId: 0 }).catch(() => {});
+  pushState(tabId);
+}
+
+function pushState(tabId) {
+  const t = agentTabs.get(tabId);
+  if (t) browser.tabs.sendMessage(tabId, { cmd: 'state', control: t.control, note: t.note, ask: t.ask }, { frameId: 0 }).catch(() => {});
 }
 
 function resolveHandback(tabId, reason, reply = null) {
@@ -134,7 +141,14 @@ browser.runtime.onMessage.addListener((msg, sender) => {
   const id = sender.tab?.id;
   const t = agentTabs.get(id);
   if (!t) return;
-  if (msg.type === 'getControl') return Promise.resolve({ control: t.control, note: t.note });
+  if (msg.type === 'getControl') return Promise.resolve({ control: t.control, note: t.note, ask: t.ask });
+  if (msg.type === 'answer' && t.ask) {
+    t.ask = null;
+    t.lastActive = Date.now();
+    answerWaiters.get(id)?.(String(msg.text ?? ''));
+    pushState(id);
+    return Promise.resolve({ ok: true });
+  }
   if (msg.type === 'setControl' && (msg.control === 'agent' || msg.control === 'user')) {
     setControl(id, msg.control, null, typeof msg.reply === 'string' ? msg.reply.trim() || null : null);
     return Promise.resolve({ control: t.control, note: t.note });
@@ -308,6 +322,82 @@ const tools = {
     const id = agentTab(tab);
     if (!assembled.length) throw new Error('No files given.');
     return page(id, { cmd: 'upload', ref, selector, files: assembled });
+  },
+
+  async hover({ tab, ref }) {
+    const id = agentTab(tab);
+    return page(id, { cmd: 'hover', ref });
+  },
+
+  async drag({ tab, from_ref, to_ref, from_selector, to_selector }) {
+    const id = agentTab(tab);
+    const r = await page(id, { cmd: 'drag', from_ref, to_ref, from_selector, to_selector }, { navigates: true });
+    await settle(id);
+    return r;
+  },
+
+  // Download with the user's cookies: a URL, or click a ref that starts a download.
+  async download({ tab, url, ref, timeout_ms }) {
+    const id = agentTab(tab);
+    const timeout = timeout_ms ?? 120000;
+    let dlId;
+    if (url) {
+      const base = (await browser.tabs.get(id)).url;
+      dlId = await browser.downloads.download({ url: new URL(url, base).href, saveAs: false, conflictAction: 'uniquify' });
+    } else if (ref) {
+      const created = new Promise(resolve => {
+        const onCreated = item => { browser.downloads.onCreated.removeListener(onCreated); clearTimeout(t); resolve(item.id); };
+        const t = setTimeout(() => { browser.downloads.onCreated.removeListener(onCreated); resolve(null); }, 15000);
+        browser.downloads.onCreated.addListener(onCreated);
+      });
+      await page(id, { cmd: 'click', ref }, { navigates: true });
+      dlId = await created;
+      if (dlId == null) throw new Error('Clicking did not start a download within 15s.');
+    } else {
+      throw new Error('Give url or ref.');
+    }
+    const state = await new Promise(resolve => {
+      let timer;
+      const done = st => { clearTimeout(timer); browser.downloads.onChanged.removeListener(onChanged); resolve(st); };
+      const onChanged = d => {
+        if (d.id !== dlId || !d.state) return;
+        if (d.state.current === 'complete') done('complete');
+        else if (d.state.current === 'interrupted') done(`interrupted (${d.error?.current || 'unknown error'})`);
+      };
+      browser.downloads.onChanged.addListener(onChanged);
+      timer = setTimeout(() => done('timeout'), timeout);
+      browser.downloads.search({ id: dlId }).then(([d]) => {
+        if (d?.state === 'complete') done('complete');
+        else if (d?.state === 'interrupted') done(`interrupted (${d.error || 'unknown error'})`);
+      });
+    });
+    const [item] = await browser.downloads.search({ id: dlId });
+    if (state !== 'complete') throw new Error(`Download ${state}: ${item?.url}`);
+    return { path: item.filename, bytes: item.fileSize > 0 ? item.fileSize : item.bytesReceived, mime: item.mime, url: item.finalUrl || item.url };
+  },
+
+  // Ask the user a question in the agent tab's bar; Claude keeps control meanwhile.
+  async ask({ tab, question, choices, timeout_ms }) {
+    const id = agentTab(tab);
+    const t = agentTabs.get(id);
+    if (!question) throw new Error('question is required');
+    t.ask = { question, choices: (choices || []).slice(0, 6) };
+    pushState(id);
+    await browser.tabs.update(id, { active: true });
+    const start = Date.now();
+    const answer = await new Promise(resolve => {
+      const timer = setTimeout(() => resolve(undefined), timeout_ms ?? 600000);
+      answerWaiters.set(id, a => { clearTimeout(timer); answerWaiters.delete(id); resolve(a); });
+    });
+    answerWaiters.delete(id);
+    const waited_ms = Date.now() - start;
+    if (answer === null) return { answered: false, closed: true, waited_ms };
+    if (answer === undefined) {
+      t.ask = null;
+      pushState(id);
+      return { answered: false, waited_ms, note: 'No answer in time; the question was removed.' };
+    }
+    return { answered: true, answer, waited_ms };
   },
 
   async hand_over({ tab, message }) {

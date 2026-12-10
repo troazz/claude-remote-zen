@@ -81,7 +81,12 @@ Claude opens an agent tab, reads it with `snapshot`, acts through element refs, 
 | `fill` | Set a text field, textarea, contenteditable, select or checkbox, and optionally submit the form |
 | `choose` | Pick an option in a native select or a custom dropdown (Select2, `role=listbox`), searching it if needed |
 | `upload` | Attach local files to a file input, including hidden ones |
+| `hover` | Move the cursor over an element (JavaScript menus, tooltips) |
+| `drag` | Drag an element onto another: HTML5 drag-and-drop or pointer moves |
+| `download` | Download a URL or the file a click starts, with your cookies; returns the saved path |
 | `dialog` | Set the answer for the next `confirm()` / `prompt()` dialog |
+| `ask` | Ask you a question in the tab's bar (with optional one-click answers) and wait, while Claude keeps control |
+| `run` | Run a script that calls the other tools as functions, for multi-step flows in one call |
 | `press_key` | Press Enter, Escape, Tab, arrow keys or a character |
 | `scroll` | Scroll by a page, to the top or bottom, or to an element |
 | `wait_for` | Wait for text or a CSS selector to appear or disappear |
@@ -105,7 +110,9 @@ Claude opens an agent tab, reads it with `snapshot`, acts through element refs, 
 
 - Clicks and key presses are synthetic events (`isTrusted: false`). Firefox extensions have no debugger API for real input. Normal forms, buttons and links work. Native file pickers, some popups and sites that require real user input may not.
 - Native dialogs in agent tabs never freeze the page: `alert()` is acknowledged, and `confirm()` / `prompt()` use the answer set with `dialog` or are dismissed (never accepted by default). Each dialog is reported to Claude. When you have control, you get the real dialogs. `beforeunload` prompts and dialogs inside iframes are not intercepted.
-- Uploads are limited to 50 MB in total per call.
+- Uploads are limited to 50 MB in total per call. Downloads go to Zen's download folder.
+- `hover` fires JavaScript mouse events; menus opened only by CSS `:hover` don't react, so click them.
+- `run` scripts run in a separate Node `vm` context with only the browser tools; it is not a security sandbox, so only run scripts you trust.
 - Snapshots don't include the contents of cross-origin iframes.
 - Extensions can't script browser pages such as `about:`, addons.mozilla.org or the PDF viewer.
 - Reloading or updating the extension releases any open agent tabs; Claude has to open new ones.
