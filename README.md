@@ -20,7 +20,7 @@ Claude Code ⇄ MCP server ⇄ Unix socket ⇄ native messaging host ⇄ Zen ext
 
 ## Requirements
 
-- Linux with Zen (tested on Zen with Firefox engine 161). It should also work in Firefox 140 or later.
+- Linux with Zen (tested on Zen with Firefox engine 161), or Firefox 140 or later (see [Firefox](#firefox)).
 - Node.js 18 or later.
 - Claude Code.
 
@@ -44,6 +44,22 @@ cd claude-remote-zen
    Start a new Claude Code session so the tools load.
 
 Re-run `./install.sh` if you move the folder or change your Node install.
+
+## Firefox
+
+The extension uses only standard Firefox APIs, so it also runs in Firefox 140 or later. It has been tested in Zen only. Three things differ from Zen:
+
+- **Signing.** Release and Beta Firefox ignore `xpinstall.signatures.required`, so they won't install the unsigned `zen-claude.xpi` permanently. Choose one of these:
+  - **Temporary (any Firefox):** go to about:debugging → **This Firefox** → **Load Temporary Add-on…** → `extension/manifest.json`. It is removed when Firefox restarts.
+  - **Developer Edition, Nightly, ESR or unbranded builds:** these honour the pref, so the permanent install steps above work as they do in Zen.
+  - **Release Firefox, permanent:** have Mozilla sign your copy as an *unlisted* add-on, which is free and isn't published on the add-on store. Create API keys at [addons.mozilla.org/developers/addon/api/key](https://addons.mozilla.org/developers/addon/api/key/), then run:
+    ```sh
+    npx web-ext sign --source-dir extension --channel unlisted \
+      --api-key "$AMO_JWT_ISSUER" --api-secret "$AMO_JWT_SECRET"
+    ```
+    Install the signed `.xpi` it writes to `web-ext-artifacts/`. Mozilla signs each add-on id only once, so if you sign your own copy, first change `gecko.id` in `extension/manifest.json` and `allowed_extensions` in `install.sh` to an id of your own, then re-run `./install.sh`.
+- **Snap and Flatpak Firefox.** Their sandbox prevents Firefox from starting the native messaging host, so the extension can't connect. Use Firefox from your distro's own package or from mozilla.org. Ubuntu's default Firefox is a Snap.
+- **Tab group.** Firefox 139 and later show the orange **Claude** tab group natively in the tab bar.
 
 ## Usage
 
