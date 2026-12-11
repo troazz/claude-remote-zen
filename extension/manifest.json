@@ -1,12 +1,12 @@
 {
   "manifest_version": 2,
-  "name": "Zen Claude",
+  "name": "Remote Agent Tabs for Claude Code",
   "version": "0.1.0",
   "description": "Lets Claude drive tabs it opens, with a visible cursor and a Take over button. It cannot see or touch your own tabs.",
   "browser_specific_settings": {
     "gecko": {
-      "id": "zen-claude@local",
-      "strict_min_version": "140.0",
+      "id": "claude-remote-zen@troazz",
+      "strict_min_version": "142.0",
       "data_collection_permissions": {
         "required": [
           "none"
@@ -26,5 +26,6 @@
     "scripts": [
       "background.js"
     ]
-  }
+  },
+  "homepage_url": "https://github.com/troazz/claude-remote-zen"
 }

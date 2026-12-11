@@ -29,7 +29,7 @@ function connect() {
     c.setEncoding('utf8');
     c.once('connect', () => { conn = c; resolve(c); });
     c.once('error', err => {
-      reject(new Error(`Zen extension not connected (${err.code}). Is Zen running with the Zen Claude extension enabled?`));
+      reject(new Error(`Zen extension not connected (${err.code}). Is Zen running with the Remote Agent Tabs for Claude Code extension enabled?`));
     });
     c.on('data', d => {
       buf += d;

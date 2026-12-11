@@ -17,10 +17,10 @@ mkdir -p "$HOME/.mozilla/native-messaging-hosts"
 cat > "$HOME/.mozilla/native-messaging-hosts/zen_claude_bridge.json" <<EOF
 {
   "name": "zen_claude_bridge",
-  "description": "Bridge between Claude Code (zen-claude MCP server) and the Zen Claude extension",
+  "description": "Bridge between Claude Code (zen-claude MCP server) and the Remote Agent Tabs for Claude Code extension",
   "path": "$DIR/host/zen-claude-host",
   "type": "stdio",
-  "allowed_extensions": ["zen-claude@local"]
+  "allowed_extensions": ["claude-remote-zen@troazz"]
 }
 EOF
 
