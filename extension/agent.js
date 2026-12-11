@@ -29,17 +29,17 @@
     .reply::placeholder { color: #a8a49c; }
     .reply:focus-visible { border-color: #d97757; }
     :host([data-control="user"]) .reply, :host([data-asking]) .reply { display: block; }
-    :host([data-asking]) .bar { flex-wrap: wrap; row-gap: 10px; width: min(560px, 92vw); box-sizing: border-box;
+    :host([data-asking]) .bar, :host([data-note]) .bar { flex-wrap: wrap; row-gap: 10px; width: min(560px, 92vw); box-sizing: border-box;
       padding: 14px 14px 12px 18px; border-radius: 16px; }
-    :host([data-asking]) .label { flex: 1 1 calc(100% - 20px); font-size: 14px; line-height: 1.45; }
+    :host([data-asking]) .label, :host([data-note]) .label { flex: 1 1 calc(100% - 20px); font-size: 14px; line-height: 1.45; }
     :host([data-asking]) .choices { display: flex; flex-wrap: wrap; gap: 8px; flex-basis: 100%; }
     :host([data-asking]) .choices:empty { display: none; }
-    :host([data-asking]) .reply { flex: 1 1 auto; }
+    :host([data-asking]) .reply, :host([data-note]) .reply { flex: 1 1 auto; }
     .choices { display: none; }
     .choices button { background: #3a3835; color: #faf9f5; }
     .choices button:hover { background: #4a4845; }
     :host([data-control="user"]) .bar { border-radius: 18px; }
-    button { flex: none; }
+    button { flex: none; white-space: nowrap; }
     .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #d97757; animation: pulse 1.4s ease-in-out infinite; }
     button { all: unset; cursor: pointer; padding: 7px 14px; border-radius: 999px;
       background: #faf9f5; color: #1f1e1d; font: 600 13px/1.2 system-ui, sans-serif; }
@@ -93,6 +93,7 @@
     asking = c === 'agent' ? ask : null;
     host.dataset.control = c;
     host.toggleAttribute('data-asking', !!asking);
+    host.toggleAttribute('data-note', c === 'user' && !!note);
     label.textContent = asking ? `Claude asks: ${asking.question}`
       : c === 'agent' ? 'Claude is working in this tab' : note ? `Claude: ${note}` : 'You have control';
     button.textContent = asking ? 'Send' : c === 'agent' ? 'Take over' : 'Hand back to Claude';
