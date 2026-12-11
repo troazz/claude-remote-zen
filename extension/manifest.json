@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Remote Agent Tabs for Claude Code",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Lets Claude drive tabs it opens, with a visible cursor and a Take over button. It cannot see or touch your own tabs.",
   "browser_specific_settings": {
     "gecko": {
