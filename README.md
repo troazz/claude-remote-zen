@@ -1,11 +1,13 @@
 # claude-remote-zen
 
-Let [Claude Code](https://claude.com/claude-code) drive the [Zen browser](https://zen-browser.app), with you watching. This follows the same idea as [yab](https://yetanotherbrowser.com): Claude opens its own **agent tabs** and only works in those. You see its cursor move, and you can **Take over** at any moment.
+Let [Claude Code](https://claude.com/claude-code) drive Firefox or the [Zen browser](https://zen-browser.app), with you watching. This follows the same idea as [yab](https://yetanotherbrowser.com): Claude opens its own **agent tabs** and only works in those. You see its cursor move, and you can **Take over** at any moment.
 
-It was built for automated website testing and screenshots, and works with your normal Zen profile and logins.
+It was built for automated website testing and screenshots, and works with your normal browser profile and logins.
+
+**Get the add-on:** [Agent Tabs for Claude Code on addons.mozilla.org](https://addons.mozilla.org/firefox/addon/claude-agent-tabs/), then follow [Install](#install) to set up the companion app.
 
 ```
-Claude Code ⇄ MCP server ⇄ Unix socket ⇄ native messaging host ⇄ Zen extension ⇄ agent tabs
+Claude Code ⇄ MCP server ⇄ Unix socket ⇄ native messaging host ⇄ browser add-on ⇄ agent tabs
 ```
 
 ## What you get
@@ -22,24 +24,23 @@ Claude Code ⇄ MCP server ⇄ Unix socket ⇄ native messaging host ⇄ Zen ext
 
 ## Requirements
 
-- Linux with Zen (tested on Zen with Firefox engine 161), or Firefox 140 or later (see [Firefox](#firefox)).
+- Linux with Firefox 142 or later, or Zen (tested on Zen with Firefox engine 161).
 - Node.js 18 or later.
 - Claude Code.
 
 ## Install
 
-```sh
-git clone https://github.com/troazz/claude-remote-zen.git
-cd claude-remote-zen
-./install.sh
-```
+The add-on is on the Firefox add-on store, signed by Mozilla. It needs a small companion app (the native messaging host and the MCP server in this repo), so there are three steps:
 
-`install.sh` installs the dependencies, registers the native messaging host in `~/.mozilla/native-messaging-hosts/` and builds `zen-claude.xpi`. It then prints two more steps:
-
-1. **Install the extension in Zen.** It isn't signed by Mozilla, so choose one of these:
-   - **Permanent:** set `xpinstall.signatures.required` to `false` in `about:config` (Zen honours this pref). Then go to about:addons → gear icon → **Install Add-on From File…** → `zen-claude.xpi`.
-   - **Temporary:** go to about:debugging → **This Zen** → **Load Temporary Add-on…** → `extension/manifest.json`. It is removed when Zen restarts.
-2. **Register the MCP server with Claude Code:**
+1. **Install the add-on** from [addons.mozilla.org: Agent Tabs for Claude Code](https://addons.mozilla.org/firefox/addon/claude-agent-tabs/). This works in Firefox and in Zen.
+2. **Install the companion app:**
+   ```sh
+   git clone https://github.com/troazz/claude-remote-zen.git
+   cd claude-remote-zen
+   ./install.sh
+   ```
+   `install.sh` installs the dependencies and registers the native messaging host in `~/.mozilla/native-messaging-hosts/`, so the add-on can reach it.
+3. **Register the MCP server with Claude Code:**
    ```sh
    claude mcp add zen-claude -s user -- "$(command -v node)" "$PWD/mcp/server.mjs"
    ```
@@ -47,27 +48,28 @@ cd claude-remote-zen
 
 Re-run `./install.sh` if you move the folder or change your Node install.
 
-## Firefox
+**Snap and Flatpak Firefox won't work.** Their sandbox prevents Firefox from starting the native messaging host, so the add-on can't connect. Use Firefox from your distro's own package or from mozilla.org. Ubuntu's default Firefox is a Snap.
 
-The extension uses only standard Firefox APIs, so it also runs in Firefox 140 or later. It has been tested in Zen only. Three things differ from Zen:
+## Build the add-on yourself
 
-- **Signing.** Release and Beta Firefox ignore `xpinstall.signatures.required`, so they won't install the unsigned `zen-claude.xpi` permanently. Choose one of these:
-  - **Temporary (any Firefox):** go to about:debugging → **This Firefox** → **Load Temporary Add-on…** → `extension/manifest.json`. It is removed when Firefox restarts.
-  - **Developer Edition, Nightly, ESR or unbranded builds:** these honour the pref, so the permanent install steps above work as they do in Zen.
-  - **Release Firefox, permanent:** have Mozilla sign your copy as an *unlisted* add-on, which is free and isn't published on the add-on store. Create API keys at [addons.mozilla.org/developers/addon/api/key](https://addons.mozilla.org/developers/addon/api/key/), then run:
-    ```sh
-    npx web-ext sign --source-dir extension --channel unlisted \
-      --api-key "$AMO_JWT_ISSUER" --api-secret "$AMO_JWT_SECRET"
-    ```
-    Install the signed `.xpi` it writes to `web-ext-artifacts/`. Mozilla signs each add-on id only once, so if you sign your own copy, first change `gecko.id` in `extension/manifest.json` and `allowed_extensions` in `install.sh` to an id of your own, then re-run `./install.sh`.
-- **Snap and Flatpak Firefox.** Their sandbox prevents Firefox from starting the native messaging host, so the extension can't connect. Use Firefox from your distro's own package or from mozilla.org. Ubuntu's default Firefox is a Snap.
-- **Tab group.** Firefox 139 and later show the orange **Claude** tab group natively in the tab bar.
+`install.sh` also builds `zen-claude.xpi` from `extension/`. Install that copy only if you are changing the add-on; otherwise use the store version above. Remove the store version first, because both use the same id. Your own build isn't signed by Mozilla, so choose one of these:
+
+- **Temporary (any Firefox or Zen):** go to about:debugging → **This Firefox** (**This Zen**) → **Load Temporary Add-on…** → `extension/manifest.json`. It is removed when the browser restarts.
+- **Permanent in Zen, Firefox Developer Edition, Nightly, ESR or unbranded builds:** set `xpinstall.signatures.required` to `false` in `about:config`, then go to about:addons → gear icon → **Install Add-on From File…** → `zen-claude.xpi`. Release and Beta Firefox ignore this pref.
+- **Permanent in release Firefox:** have Mozilla sign your copy as an *unlisted* add-on, which is free and isn't published on the store. Mozilla won't sign another copy under this repo's id, so first change `gecko.id` in `extension/manifest.json` and `allowed_extensions` in `install.sh` to an id of your own, then re-run `./install.sh`. Create API keys at [addons.mozilla.org/developers/addon/api/key](https://addons.mozilla.org/developers/addon/api/key/), then run:
+  ```sh
+  npx web-ext sign --source-dir extension --channel unlisted \
+    --api-key "$AMO_JWT_ISSUER" --api-secret "$AMO_JWT_SECRET"
+  ```
+  Install the signed `.xpi` it writes to `web-ext-artifacts/`.
+
+Firefox 139 and later, and Zen, show the orange **Claude** tab group natively in the tab bar.
 
 ## Usage
 
 Ask Claude for a browser task, for example:
 
-> Open my staging site in Zen, sign up with a test email, and screenshot every step.
+> Open my staging site in the browser, sign up with a test email, and screenshot every step.
 
 Claude opens an agent tab, reads it with `snapshot`, acts through element refs, and captures screenshots.
 
@@ -102,7 +104,7 @@ Claude opens an agent tab, reads it with `snapshot`, acts through element refs, 
 | Part | Role |
 |---|---|
 | `mcp/server.mjs` | MCP server that Claude Code starts over stdio. It forwards tool calls to the socket and writes screenshots to disk. |
-| `host/host.mjs` | Native messaging host that Zen starts. It relays between the socket and the extension. |
+| `host/host.mjs` | Native messaging host that the browser starts. It relays between the socket and the extension. |
 | `extension/background.js` | Keeps the set of agent tabs, enforces the tab scope, and runs tab-level commands such as create, navigate and capture. |
 | `extension/agent.js` | Injected into agent tabs only. It draws the overlay, cursor and Take over bar, blocks real input, and runs page actions. |
 
@@ -110,7 +112,7 @@ Claude opens an agent tab, reads it with `snapshot`, acts through element refs, 
 
 - Clicks and key presses are synthetic events (`isTrusted: false`). Firefox extensions have no debugger API for real input. Normal forms, buttons and links work. Native file pickers, some popups and sites that require real user input may not.
 - Native dialogs in agent tabs never freeze the page: `alert()` is acknowledged, and `confirm()` / `prompt()` use the answer set with `dialog` or are dismissed (never accepted by default). Each dialog is reported to Claude. When you have control, you get the real dialogs. `beforeunload` prompts and dialogs inside iframes are not intercepted.
-- Uploads are limited to 50 MB in total per call. Downloads go to Zen's download folder.
+- Uploads are limited to 50 MB in total per call. Downloads go to the browser's download folder.
 - `hover` fires JavaScript mouse events; menus opened only by CSS `:hover` don't react, so click them.
 - `run` scripts run in a separate Node `vm` context with only the browser tools; it is not a security sandbox, so only run scripts you trust.
 - Snapshots don't include the contents of cross-origin iframes.
