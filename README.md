@@ -6,6 +6,10 @@ It was built for automated website testing and screenshots, and works with your 
 
 **Get the add-on:** [Agent Tabs for Claude Code on addons.mozilla.org](https://addons.mozilla.org/firefox/addon/claude-agent-tabs/), then follow [Install](#install) to set up the companion app.
 
+![Claude logs in to a test site, toggles two checkboxes and hands the tab over for review, in its own agent tab with a visible cursor and a Take over bar](docs/demo.gif)
+
+[Full-quality video (MP4)](docs/demo.mp4)
+
 ```
 Claude Code ⇄ MCP server ⇄ Unix socket ⇄ native messaging host ⇄ browser add-on ⇄ agent tabs
 ```
