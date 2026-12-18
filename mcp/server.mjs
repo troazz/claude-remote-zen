@@ -68,11 +68,18 @@ const call = (tool, timeoutMs) => async args => {
 };
 
 // --- tools ---
+// MCP tool hints, in order: readOnly destructive idempotent openWorld (T/F).
+// Anything that acts on a page counts as destructive: it runs with the user's logins.
+const hints = s => {
+  const [readOnlyHint, destructiveHint, idempotentHint, openWorldHint] = s.split(' ').map(c => c === 'T');
+  return { readOnlyHint, destructiveHint, idempotentHint, openWorldHint };
+};
 const server = new McpServer({ name: 'zen-claude', version: '0.1.0' });
 const tab = z.number().int().optional().describe('Agent tab id from open_tab. Defaults to the agent tab used last.');
 const ref = z.string().describe('Element ref from the latest snapshot, e.g. "e12"');
 
 server.registerTool('open_tab', {
+  annotations: hints('F F F T'),
   description: 'Open a new agent tab in Zen and load a URL. Agent tabs share the user\'s logins, are marked as Claude\'s, and show Claude\'s cursor with a Take Over button. An agent tab closes itself after 15 minutes without a command, unless the user has control. This is the only way to get a tab: the user\'s own tabs cannot be listed or touched.',
   inputSchema: {
     url: z.string().describe('URL to load'),
@@ -81,6 +88,7 @@ server.registerTool('open_tab', {
 }, call('open_tab'));
 
 server.registerTool('navigate', {
+  annotations: hints('F F F T'),
   description: 'Load a URL in an agent tab, or go back, forward or reload. Waits for the page to load.',
   inputSchema: {
     tab,
@@ -90,16 +98,19 @@ server.registerTool('navigate', {
 }, call('navigate'));
 
 server.registerTool('snapshot', {
+  annotations: hints('T F T T'),
   description: 'Read the agent tab: URL, title, headings, text and interactive elements with refs (e.g. [e12] button "Sign in"). Refs are valid until the next snapshot or navigation.',
   inputSchema: { tab, max_chars: z.number().int().optional().describe('Truncate output (default 15000)') },
 }, call('snapshot'));
 
 server.registerTool('click', {
+  annotations: hints('F T F T'),
   description: 'Move Claude\'s cursor to an element and click it. Waits for any navigation it starts.',
   inputSchema: { tab, ref },
 }, call('click'));
 
 server.registerTool('fill', {
+  annotations: hints('F T F T'),
   description: 'Set the value of a text field, textarea, contenteditable, select (by option value or label) or checkbox/radio ("true"/"false"). Replaces existing text.',
   inputSchema: {
     tab, ref,
@@ -109,11 +120,13 @@ server.registerTool('fill', {
 }, call('fill'));
 
 server.registerTool('press_key', {
+  annotations: hints('F T F T'),
   description: 'Press a key on the focused element (or ref): Enter (submits forms), Escape, Tab, ArrowDown, etc.',
   inputSchema: { tab, key: z.string(), ref: ref.optional() },
 }, call('press_key'));
 
 server.registerTool('scroll', {
+  annotations: hints('F F F T'),
   description: 'Scroll the agent tab by a page, to the top/bottom, or bring an element into view.',
   inputSchema: {
     tab,
@@ -123,6 +136,7 @@ server.registerTool('scroll', {
 }, call('scroll'));
 
 server.registerTool('wait_for', {
+  annotations: hints('T F T T'),
   description: 'Wait until text or a CSS selector appears (or disappears with gone=true) in the agent tab.',
   inputSchema: {
     tab,
@@ -136,6 +150,7 @@ server.registerTool('wait_for', {
 });
 
 server.registerTool('screenshot', {
+  annotations: hints('F T F T'),
   description: `Capture the agent tab as PNG, without Claude's cursor or overlay. Saved to save_to or ${SHOT_DIR}; the image is also returned when small enough to view.`,
   inputSchema: {
     tab,
@@ -163,11 +178,13 @@ async function takeScreenshot({ save_to, ...args }) {
 }
 
 server.registerTool('run_js', {
+  annotations: hints('F T F T'),
   description: 'Run JavaScript in the agent tab (page DOM, extension-isolated world) as the body of an async function; return a JSON-serialisable value. For checks that snapshot cannot express.',
   inputSchema: { tab, code: z.string() },
 }, call('run_js'));
 
 server.registerTool('text', {
+  annotations: hints('T F T T'),
   description: 'Read the readable text of the agent tab (or of one element by CSS selector), without element refs. Use for articles, tables and messages; use snapshot when you need to act.',
   inputSchema: {
     tab,
@@ -177,11 +194,13 @@ server.registerTool('text', {
 }, call('text'));
 
 server.registerTool('choose', {
+  annotations: hints('F T F T'),
   description: 'Pick an option in a dropdown: a native select, or a custom list such as Select2 or a role=listbox/combobox. Opens it, types into its search box if needed, and clicks the matching option (exact label first, then partial).',
   inputSchema: { tab, ref: ref.describe('The select, combobox or the element that opens the list'), option: z.string().describe('Option label to pick') },
 }, call('choose'));
 
 server.registerTool('dialog', {
+  annotations: hints('F F T F'),
   description: 'Set the answer for the next confirm() or prompt() dialog in the agent tab, then do the action that raises it. Without an answer set, such dialogs are dismissed; alert() is always acknowledged. Every dialog the page raises is reported in the next result as "dialogs".',
   inputSchema: {
     tab,
@@ -198,6 +217,7 @@ const CHUNK_CHARS = 700000; // base64 chars per message, under the 1 MB native-m
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 
 server.registerTool('upload', {
+  annotations: hints('F F F T'),
   description: 'Attach local files to a file input in the agent tab. ref may be the file input or a label/button containing it; with neither ref nor selector, the page\'s only file input is used (hidden ones too).',
   inputSchema: {
     tab,
@@ -224,11 +244,13 @@ async function uploadFiles({ tab, paths, ref, selector }) {
 }
 
 server.registerTool('hover', {
+  annotations: hints('F F F T'),
   description: 'Move Claude\'s cursor over an element and fire mouseover/mousemove, e.g. to open a JavaScript dropdown menu or show a tooltip. Menus opened only by CSS :hover will not react; click those.',
   inputSchema: { tab, ref },
 }, call('hover'));
 
 server.registerTool('drag', {
+  annotations: hints('F T F T'),
   description: 'Drag one element onto another: HTML5 drag-and-drop when the source is draggable, otherwise stepped pointer/mouse moves (jQuery UI, sortable lists). Give each end as a snapshot ref, or a CSS selector for drop zones that have no ref.',
   inputSchema: {
     tab,
@@ -251,6 +273,7 @@ async function downloadFile({ save_to, ...args }) {
 }
 
 server.registerTool('download', {
+  annotations: hints('F T F T'),
   description: 'Download a file with the user\'s cookies, from a URL (relative to the agent tab) or by clicking a ref that starts a download. Waits until it finishes and returns the saved path (in the Downloads folder), size and type.',
   inputSchema: {
     tab,
@@ -264,6 +287,7 @@ server.registerTool('download', {
 });
 
 server.registerTool('ask', {
+  annotations: hints('F F F F'),
   description: 'Ask the user a question in the agent tab\'s bar and wait for the answer, while you keep control of the tab. Optional choices become one-click buttons; the user can also type an answer. Use hand_over instead when they need to act on the page.',
   inputSchema: {
     tab,
@@ -282,6 +306,7 @@ const RUN_TOOLS = ['open_tab', 'navigate', 'snapshot', 'text', 'click', 'fill', 
 const RUN_TIMEOUTS = { open_tab: 60000, navigate: 60000, wait_for: 70000 };
 
 server.registerTool('run', {
+  annotations: hints('F T F T'),
   description: `Run a JavaScript script that calls the browser tools as async functions, for multi-step flows in one call. Each function takes the same arguments object as its tool, e.g. \`await click({ ref: 'e3' })\`, and returns its result (snapshot/text return a string) or throws. Available: ${RUN_TOOLS.join(', ')}, screenshot (saves a file; returns its path and size), upload, download, sleep(ms), log(...). Calls default to \`tab\` when given. At most ${RUN_MAX_CALLS} calls; return a value to get it back. Runs in a separate vm context without require or process (not a security sandbox).`,
   inputSchema: {
     tab,
@@ -316,6 +341,7 @@ server.registerTool('run', {
 });
 
 server.registerTool('hand_over', {
+  annotations: hints('F F F F'),
   description: 'Give the agent tab to the user for review or a decision, e.g. when a draft is ready or before saving, submitting, paying or deleting. Brings the tab to the front and shows your message in its bar with a reply box; you are paused until they hand it back. Then call wait_for_handback.',
   inputSchema: {
     tab,
@@ -324,6 +350,7 @@ server.registerTool('hand_over', {
 }, call('hand_over'));
 
 server.registerTool('wait_for_handback', {
+  annotations: hints('T F F F'),
   description: 'Wait until the user clicks "Hand back to Claude" in the agent tab. Returns user_message if they typed a reply in the tab: treat it as their instruction. Take a snapshot afterwards, since they may have changed the page. If it times out while the user still has control, call it again.',
   inputSchema: {
     tab,
@@ -334,11 +361,13 @@ server.registerTool('wait_for_handback', {
 });
 
 server.registerTool('list_tabs', {
+  annotations: hints('T F T F'),
   description: 'List Claude\'s open agent tabs (never the user\'s tabs) with URL, title and who has control.',
   inputSchema: {},
 }, call('list_tabs'));
 
 server.registerTool('close_tab', {
+  annotations: hints('F T T F'),
   description: 'Close an agent tab.',
   inputSchema: { tab },
 }, call('close_tab'));
