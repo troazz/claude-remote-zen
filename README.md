@@ -1,5 +1,7 @@
 # claude-remote-zen
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/troazz-claude-remote-zen-89eq39?v=f63fe1c66cffb0058edf83f815d8242b)](https://m8ven.ai/mcp/troazz-claude-remote-zen-89eq39?s=readme)
+
 Let [Claude Code](https://claude.com/claude-code) drive Firefox or the [Zen browser](https://zen-browser.app), with you watching. This follows the same idea as [yab](https://yetanotherbrowser.com): Claude opens its own **agent tabs** and only works in those. You see its cursor move, and you can **Take over** at any moment.
 
 It was built for automated website testing and screenshots, and works with your normal browser profile and logins.
